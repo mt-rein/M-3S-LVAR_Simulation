@@ -19,6 +19,7 @@ do_sim <- function(pos, cond, outputfile, verbose = FALSE) {
   set.seed(seed)
 
   #### set data generation parameters ####
+  n_persons = 60
   ## regression parameters:
   # full matrices:
   phi_k1_full <- matrix(
@@ -316,8 +317,8 @@ do_sim <- function(pos, cond, outputfile, verbose = FALSE) {
   )
 
   # transform factor scores into observed scores:
-  data <- t(tau + lambda %*% t(eta[, eta_vars])) +
-    epsilon |>
+  data <- (t(tau + lambda %*% t(eta[, eta_vars])) +
+    epsilon) |>
       as.data.frame()
   colnames(data) <- paste0(
     "f",
@@ -472,7 +473,7 @@ do_sim <- function(pos, cond, outputfile, verbose = FALSE) {
         PE_f <- lavaan::parameterEstimates(results_MM[[f]])
         for (v in 1:4) {
           item_name <- paste0("f", f, "_v", v)
-          out_name <- paste0("theta_f", f, "_v", v, "_est")
+          out_name <- paste0("theta_", item_name, "_est")
           output_list[[out_name]] <- PE_f$est[
             PE_f$lhs == item_name &
               PE_f$op == "~~" &
@@ -493,7 +494,7 @@ do_sim <- function(pos, cond, outputfile, verbose = FALSE) {
         PE_f <- lavaan::parameterEstimates(results_MM[[f]])
         for (v in 1:4) {
           item_name <- paste0("f", f, "_v", v)
-          out_name <- paste0("tau_f", f, "_v", v, "_est")
+          out_name <- paste0("tau_", item_name, "_est")
           output_list[[out_name]] <- PE_f$est[
             PE_f$lhs == item_name &
               PE_f$op == "~1"
