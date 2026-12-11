@@ -1,8 +1,9 @@
-#### This script defines the simulation function do_sim() ####
-
-do_sim <- function(pos, cond, outputfile, verbose = FALSE) {
+#### do_sim() ####
+# This script defines the simulation function do_sim
+do_sim <- function(pos, cond, estimation, outputfile, verbose = FALSE) {
   # pos = position in the condition grid
   # cond = the condition grid
+  # estimation = estimation method ("onestep" or "threestep")
   # outputfile = file name for the output CSV file
   # verbose = if TRUE, prints a message after the iteration is finished
 
@@ -18,9 +19,9 @@ do_sim <- function(pos, cond, outputfile, verbose = FALSE) {
   seed <- output_list[["seed"]] <- cond$seed[pos]
   set.seed(seed)
 
-  #### set data generation parameters ####
+  # set data generation parameters ----
   n_persons = 60
-  ## regression parameters:
+  ## regression parameters ----
   # full matrices:
   phi_k1_full <- matrix(
     c(0.6, 0, 0, 0, 0, 0.6, 0, 0, 0, 0, 0.6, 0, 0, 0, 0, 0.6),
@@ -111,7 +112,7 @@ do_sim <- function(pos, cond, outputfile, verbose = FALSE) {
     phimat_k4_pop <- phi_k4_full[1:n_factors, 1:n_factors]
   }
 
-  ## innovation variances
+  ## innovation variances ----
   # if two factors:
   zeta_full <- matrix(
     c(
@@ -149,7 +150,7 @@ do_sim <- function(pos, cond, outputfile, verbose = FALSE) {
     zetamat_k4_pop <- zeta_full[1:n_factors, 1:n_factors]
   }
 
-  ## grand means
+  ## grand means ----
   grandmeans <- rep(0, n_factors)
   muvar_full <- matrix(
     c(
@@ -176,7 +177,7 @@ do_sim <- function(pos, cond, outputfile, verbose = FALSE) {
 
   mu_variance <- muvar_full[1:n_factors, 1:n_factors]
 
-  ## measurement model parameters
+  ## measurement model parameters ----
   # loadings:
   lambda_f1_pop <- c(1, 0.9, 0.6, 0.7)
   lambda_f2_pop <- c(1, 1.5, 1.4, 1.6)
@@ -243,10 +244,11 @@ do_sim <- function(pos, cond, outputfile, verbose = FALSE) {
     tau <- c(tau_f1_pop, tau_f2_pop, tau_f3_pop, tau_f4_pop)
   }
 
-  #### generate data ####
-  ## create cluster assignment vector:
+  # generate data ----
+  # create cluster assignment vector:
+  cluster_ids <- paste0("cluster", 1:n_clusters)
   clusterassignment_true <- rep(
-    paste0("cluster", 1:n_clusters),
+    cluster_ids,
     length.out = n_persons
   ) |>
     # shuffle:
@@ -269,8 +271,8 @@ do_sim <- function(pos, cond, outputfile, verbose = FALSE) {
     # get cluster membership:
     k_i <- clusterassignment_true[i]
 
-    ## create (partly person-specific) data-generating parameter values
-    ## from population values
+    # create (partly person-specific) data-generating parameter values
+    # from population values
     # get correct phi matrix:
     if (k_i == "cluster1") {
       phimat <- phimat_k1_pop
@@ -292,6 +294,7 @@ do_sim <- function(pos, cond, outputfile, verbose = FALSE) {
     # generate person-specific latent means:
     mu_i <- MASS::mvrnorm(1, mu = grandmeans, Sigma = mu_variance)
 
+    # generate time series:
     eta_i <- sim_VAR(
       factors = n_factors,
       obs = n_obs,
@@ -318,8 +321,8 @@ do_sim <- function(pos, cond, outputfile, verbose = FALSE) {
 
   # transform factor scores into observed scores:
   data <- (t(tau + lambda %*% t(eta[, eta_vars])) +
-    epsilon) |>
-      as.data.frame()
+             epsilon) |>
+    as.data.frame()
   colnames(data) <- paste0(
     "f",
     rep(1:n_factors, each = 4),
@@ -331,7 +334,7 @@ do_sim <- function(pos, cond, outputfile, verbose = FALSE) {
   data$obs <- eta$obs
   data$k_true <- eta$k_true
 
-  #### add population parameters to output ####
+  # add population parameters to output ----
   # phi:
   for (k in 1:4) {
     # get phimat of cluster k:
@@ -391,420 +394,1032 @@ do_sim <- function(pos, cond, outputfile, verbose = FALSE) {
     }
   }
 
-  #### Step 1 ####
-  start <- Sys.time()
-  # MM in lavaan syntax:
-  if (n_factors == 2) {
-    model_step1 <- list(
-      "
+  # Three-Step Estimation ----
+  if (estimation == "threestep") {
+    ## Step 1 ----
+    start <- Sys.time()
+    # MM in lavaan syntax:
+    if (n_factors == 2) {
+      model_step1 <- list(
+        "
       f1 =~ f1_v1 + f1_v2 + f1_v3 + f1_v4
       ",
-      "
+        "
       f2 =~ f2_v1 + f2_v2 + f2_v3 + f2_v4
       "
-    )
-  }
-  if (n_factors == 4) {
-    model_step1 <- list(
-      "
+      )
+    }
+    if (n_factors == 4) {
+      model_step1 <- list(
+        "
       f1 =~ f1_v1 + f1_v2 + f1_v3 + f1_v4
       ",
-      "
+        "
       f2 =~ f2_v1 + f2_v2 + f2_v3 + f2_v4
       ",
-      "
+        "
       f3 =~ f3_v1 + f3_v2 + f3_v3 + f3_v4
       ",
-      "
+        "
       f4 =~ f4_v1 + f4_v2 + f4_v3 + f4_v4
       "
+      )
+    }
+
+    # run step 1:
+    output_step1 <- run_step1(
+      data = data,
+      measurementmodel = model_step1,
+      id = "id"
     )
-  }
+    # extract error/warning messages (if applicable):
+    step1_warning <- ifelse(rlang::is_empty(output_step1$warnings), FALSE, TRUE)
+    step1_warning_text <- ifelse(
+      step1_warning,
+      paste(c(output_step1$warnings), collapse = "; "),
+      ""
+    )
+    step1_error <- ifelse(rlang::is_empty(output_step1$result$error), FALSE, TRUE)
+    step1_error_text <- ifelse(
+      step1_error,
+      paste(c(output_step1$result$error), collapse = "; "),
+      ""
+    )
 
-  # run step 1:
-  output_step1 <- run_step1(
-    data = data,
-    measurementmodel = model_step1,
-    id = "id"
-  )
-  # extract error/warning messages (if applicable):
-  step1_warning <- ifelse(rlang::is_empty(output_step1$warnings), FALSE, TRUE)
-  step1_warning_text <- ifelse(
-    step1_warning,
-    paste(c(output_step1$warnings), collapse = "; "),
-    ""
-  )
-  step1_error <- ifelse(rlang::is_empty(output_step1$result$error), FALSE, TRUE)
-  step1_error_text <- ifelse(
-    step1_error,
-    paste(c(output_step1$result$error), collapse = "; "),
-    ""
-  )
-
-  #### Step 2 ####
-  # only proceed if there is no error in step 1:
-  if (!step1_error) {
-    ## extract MM estimates:
-    results_MM <- output_step1$result$result$mm_output
-    # loadings:
-    for (f in 1:4) {
-      if (f <= n_factors) {
-        PE_f <- lavaan::parameterEstimates(results_MM[[f]])
-        for (v in 1:4) {
-          item_name <- paste0("f", f, "_v", v)
-          out_name <- paste0("lambda_", item_name, "_est")
-          output_list[[out_name]] <- PE_f$est[
-            PE_f$lhs == paste0("f", f) &
-              PE_f$op == "=~" &
-              PE_f$rhs == item_name
-          ]
+    ## Step 2 ----
+    # only proceed if there is no error in step 1:
+    if (!step1_error) {
+      # extract MM estimates:
+      results_MM <- output_step1$result$result$mm_output
+      # loadings:
+      for (f in 1:4) {
+        if (f <= n_factors) {
+          PE_f <- lavaan::parameterEstimates(results_MM[[f]])
+          for (v in 1:4) {
+            item_name <- paste0("f", f, "_v", v)
+            out_name <- paste0("lambda_", item_name, "_est")
+            output_list[[out_name]] <- PE_f$est[
+              PE_f$lhs == paste0("f", f) &
+                PE_f$op == "=~" &
+                PE_f$rhs == item_name
+            ]
+          }
+        } else {
+          for (v in 1:4) {
+            out_name <- paste0("lambda_f", f, "_v", v, "_est")
+            output_list[[out_name]] <- NA
+          }
         }
-      } else {
+      }
+
+      # residual variances:
+      for (f in 1:4) {
+        if (f <= n_factors) {
+          PE_f <- lavaan::parameterEstimates(results_MM[[f]])
+          for (v in 1:4) {
+            item_name <- paste0("f", f, "_v", v)
+            out_name <- paste0("theta_", item_name, "_est")
+            output_list[[out_name]] <- PE_f$est[
+              PE_f$lhs == item_name &
+                PE_f$op == "~~" &
+                PE_f$rhs == item_name
+            ]
+          }
+        } else {
+          for (v in 1:4) {
+            out_name <- paste0("theta_f", f, "_v", v, "_est")
+            output_list[[out_name]] <- NA
+          }
+        }
+      }
+
+      # intercepts:
+      for (f in 1:4) {
+        if (f <= n_factors) {
+          PE_f <- lavaan::parameterEstimates(results_MM[[f]])
+          for (v in 1:4) {
+            item_name <- paste0("f", f, "_v", v)
+            out_name <- paste0("tau_", item_name, "_est")
+            output_list[[out_name]] <- PE_f$est[
+              PE_f$lhs == item_name &
+                PE_f$op == "~1"
+            ]
+          }
+        } else {
+          for (v in 1:4) {
+            out_name <- paste0("tau_f", f, "_v", v, "_est")
+            output_list[[out_name]] <- NA
+          }
+        }
+      }
+
+      ## perform step 2:
+      output_step2 <- run_step2(
+        step1output = output_step1$result$result
+      )
+      # extract error/warning messages (if applicable):
+      step2_warning <- ifelse(rlang::is_empty(output_step2$warnings), FALSE, TRUE)
+      step2_warning_text <- ifelse(
+        step2_warning,
+        paste(c(output_step2$warnings), collapse = "; "),
+        ""
+      )
+      step2_error <- ifelse(
+        rlang::is_empty(output_step2$result$error),
+        FALSE,
+        TRUE
+      )
+      step2_error_text <- ifelse(
+        step2_error,
+        paste(c(output_step2$result$error), collapse = "; "),
+        ""
+      )
+    } else {
+      # set MM estimates to NA:
+      # loadings:
+      for (f in 1:4) {
         for (v in 1:4) {
           out_name <- paste0("lambda_f", f, "_v", v, "_est")
           output_list[[out_name]] <- NA
         }
       }
-    }
-
-    # residual variances:
-    for (f in 1:4) {
-      if (f <= n_factors) {
-        PE_f <- lavaan::parameterEstimates(results_MM[[f]])
-        for (v in 1:4) {
-          item_name <- paste0("f", f, "_v", v)
-          out_name <- paste0("theta_", item_name, "_est")
-          output_list[[out_name]] <- PE_f$est[
-            PE_f$lhs == item_name &
-              PE_f$op == "~~" &
-              PE_f$rhs == item_name
-          ]
-        }
-      } else {
+      # residual variances:
+      for (f in 1:4) {
         for (v in 1:4) {
           out_name <- paste0("theta_f", f, "_v", v, "_est")
           output_list[[out_name]] <- NA
         }
       }
-    }
-
-    # intercepts:
-    for (f in 1:4) {
-      if (f <= n_factors) {
-        PE_f <- lavaan::parameterEstimates(results_MM[[f]])
-        for (v in 1:4) {
-          item_name <- paste0("f", f, "_v", v)
-          out_name <- paste0("tau_", item_name, "_est")
-          output_list[[out_name]] <- PE_f$est[
-            PE_f$lhs == item_name &
-              PE_f$op == "~1"
-          ]
-        }
-      } else {
+      # intercepts:
+      for (f in 1:4) {
         for (v in 1:4) {
           out_name <- paste0("tau_f", f, "_v", v, "_est")
           output_list[[out_name]] <- NA
         }
       }
+
+      step2_warning <- FALSE
+      step2_warning_text <- "step1 not successful"
+      step2_error <- FALSE
+      step2_error_text <- "step1 not successful"
     }
 
-    ## perform step 2:
-    output_step2 <- run_step2(
-      step1output = output_step1$result$result
-    )
-    # extract error/warning messages (if applicable):
-    step2_warning <- ifelse(rlang::is_empty(output_step2$warnings), FALSE, TRUE)
-    step2_warning_text <- ifelse(
-      step2_warning,
-      paste(c(output_step2$warnings), collapse = "; "),
-      ""
-    )
-    step2_error <- ifelse(
-      rlang::is_empty(output_step2$result$error),
-      FALSE,
-      TRUE
-    )
-    step2_error_text <- ifelse(
-      step2_error,
-      paste(c(output_step2$result$error), collapse = "; "),
-      ""
-    )
-  } else {
-    # set MM estimates to NA:
-    # loadings:
-    for (f in 1:4) {
-      for (v in 1:4) {
-        out_name <- paste0("lambda_f", f, "_v", v, "_est")
-        output_list[[out_name]] <- NA
-      }
-    }
-    # residual variances:
-    for (f in 1:4) {
-      for (v in 1:4) {
-        out_name <- paste0("theta_f", f, "_v", v, "_est")
-        output_list[[out_name]] <- NA
-      }
-    }
-    # intercepts:
-    for (f in 1:4) {
-      for (v in 1:4) {
-        out_name <- paste0("tau_f", f, "_v", v, "_est")
-        output_list[[out_name]] <- NA
-      }
-    }
+    ## Step 3 ----
+    # only proceed if there is no error in step 1 as well as step 2
+    if (!step1_error && !step2_error) {
+      A_matrix <- create_A(
+        step2output = output_step2$result$result,
+        random_intercept = TRUE
+      )
+      Q_matrix <- create_Q(
+        step2output = output_step2$result$result,
+        random_intercept = TRUE
+      )
+      P0_matrix <- create_P0(
+        step2output = output_step2$result$result,
+        random_intercept = TRUE
+      )
 
-    step2_warning <- FALSE
-    step2_warning_text <- "step1 not successful"
-    step2_error <- FALSE
-    step2_error_text <- "step1 not successful"
-  }
-
-  #### Step 3 ####
-  # only proceed if there is no error in step 1 as well as step 2
-  if (!step1_error && !step2_error) {
-    A_matrix <- create_A(
-      step2output = output_step2$result$result,
-      random_intercept = TRUE
-    )
-    Q_matrix <- create_Q(
-      step2output = output_step2$result$result,
-      random_intercept = TRUE
-    )
-    P0_matrix <- create_P0(
-      step2output = output_step2$result$result,
-      random_intercept = TRUE
-    )
-
-    output_step3 <- run_step3(
-      step2output = output_step2$result$result,
-      A = A_matrix,
-      Q = Q_matrix,
-      P0 = P0_matrix,
-      mixture = TRUE,
-      n_clusters = n_clusters,
-      n_starts = 25,
-      n_best_starts = 15,
-      tryhard = TRUE,
-      verbose = FALSE
-    )
-    duration <- difftime(Sys.time(), start, unit = "s")
-    # extract error/warning messages (if applicable):
-    step3_warning <- ifelse(rlang::is_empty(output_step3$warnings), FALSE, TRUE)
-    step3_warning_text <- ifelse(
-      step3_warning,
-      paste(c(output_step3$warnings), collapse = "; "),
-      ""
-    )
-    step3_error <- ifelse(
-      rlang::is_empty(output_step3$result$error),
-      FALSE,
-      TRUE
-    )
-    step3_error_text <- ifelse(
-      step3_error,
-      paste(c(output_step3$result$error), collapse = "; "),
-      ""
-    )
-  } else {
-    step3_warning <- FALSE
-    step3_warning_text <- "step1 or step2 not successful"
-    step3_error <- FALSE
-    step3_error_text <- "step1 or step2 not successful"
-  }
-
-  #### extract results of three-step estimation ####
-  if (!step1_error && !step2_error && !step3_error) {
-    ## if step 3 was successful:
-    results <- output_step3$result$result
-
-    ## adjust potential label switching:
-    mapping <- adjust_labels(
-      estimated_clusters = results$posterior_probabilities$modal,
-      true_clusters = clusterassignment_true
-    )
-    # swap the labels accordingly in the output of step 3:
-    rownames(results$estimates) <-
-      rownames(results$standarderrors) <-
-        names(results$model) <-
-          unname(mapping)
-    clusterassignment_estimated <- mapping[
-      results$posterior_probabilities$modal
-    ] |>
-      unname() |>
-      factor(levels = levels(clusterassignment_true))
-
-    ## duration, number of non-convergences, status check:
-    output_list[["duration"]] <- duration |>
-      as.numeric()
-    output_list[["nonconvergences"]] <- results$n_nonconverged
-
-    ## ARI:
-    output_list[["ARI"]] <- mcclust::arandi(
-      clusterassignment_true,
-      clusterassignment_estimated,
-      adjust = TRUE
-    )
-
-    ## status codes:
-    codes <- results$status_code |> unname()
-    output_list[["status_k1"]] <- codes[1]
-    output_list[["status_k2"]] <- codes[2]
-    if (n_clusters == 4) {
-      output_list[["status_k3"]] <- codes[3]
-      output_list[["status_k4"]] <- codes[4]
+      output_step3 <- run_step3(
+        step2output = output_step2$result$result,
+        A = A_matrix,
+        Q = Q_matrix,
+        P0 = P0_matrix,
+        mixture = TRUE,
+        n_clusters = n_clusters,
+        n_starts = 25,
+        n_best_starts = 15,
+        tryhard = TRUE,
+        verbose = FALSE
+      )
+      duration <- difftime(Sys.time(), start, unit = "s")
+      # extract error/warning messages (if applicable):
+      step3_warning <- ifelse(rlang::is_empty(output_step3$warnings), FALSE, TRUE)
+      step3_warning_text <- ifelse(
+        step3_warning,
+        paste(c(output_step3$warnings), collapse = "; "),
+        ""
+      )
+      step3_error <- ifelse(
+        rlang::is_empty(output_step3$result$error),
+        FALSE,
+        TRUE
+      )
+      step3_error_text <- ifelse(
+        step3_error,
+        paste(c(output_step3$result$error), collapse = "; "),
+        ""
+      )
     } else {
+      step3_warning <- FALSE
+      step3_warning_text <- "step1 or step2 not successful"
+      step3_error <- FALSE
+      step3_error_text <- "step1 or step2 not successful"
+    }
+
+    ## extract results of three-step estimation ----
+    if (!step1_error && !step2_error && !step3_error) {
+      ## if step 3 was successful:
+      results <- output_step3$result$result
+
+      ## check if all clusters are present in the results:
+      # check if all clusters are present in the estimates matrix:
+      missing_estimates <- setdiff(cluster_ids, rownames(results$estimates))
+
+      # if there are missing clusters, add rows of NAs for them:
+      if (length(missing_estimates) > 0) {
+        na_rows <- matrix(NA, nrow = length(missing_estimates), ncol = ncol(results$estimates))
+        rownames(na_rows) <- missing_estimates
+        results$estimates <- rbind(results$estimates, na_rows)
+      }
+
+      # reorder the estimates matrix to match the order of cluster_ids:
+      results$estimates <- results$estimates[cluster_ids, , drop = FALSE]
+
+      # check if all clusters are present in the standard errors matrix:
+      missing_standarderrors <- setdiff(
+        cluster_ids, rownames(results$standarderrors)
+      )
+
+      # if there are missing clusters, add rows of NAs for them:
+      if (length(missing_standarderrors) > 0) {
+        na_rows <- matrix(NA, nrow = length(missing_standarderrors), ncol = ncol(results$standarderrors))
+        rownames(na_rows) <- missing_standarderrors
+        results$standarderrors <- rbind(results$standarderrors, na_rows)
+      }
+
+      # reorder the standard errors matrix to match the order of cluster_ids:
+      results$standarderrors <- results$standarderrors[cluster_ids, , drop = FALSE]
+
+      ### adjust potential label switching ----
+      mapping <- adjust_labels(
+        estimated_clusters = results$posterior_probabilities$modal,
+        true_clusters = clusterassignment_true
+      )
+      # swap the labels accordingly in the output of step 3:
+      rownames(results$estimates) <-
+        rownames(results$standarderrors) <-
+        names(results$model) <-
+        unname(mapping)
+      clusterassignment_estimated <- mapping[
+        results$posterior_probabilities$modal
+      ] |>
+        unname() |>
+        factor(levels = levels(clusterassignment_true))
+
+      ### duration, number of non-convergences, cluster recovery status ----
+      output_list[["duration"]] <- duration |>
+        as.numeric()
+      output_list[["nonconvergences"]] <- results$n_nonconverged
+
+      # ARI:
+      output_list[["ARI"]] <- mcclust::arandi(
+        clusterassignment_true,
+        clusterassignment_estimated,
+        adjust = TRUE
+      )
+
+      # status codes:
+      codes <- results$status_code |> unname()
+      output_list[["status_k1"]] <- codes[1]
+      output_list[["status_k2"]] <- codes[2]
+      if (n_clusters == 4) {
+        output_list[["status_k3"]] <- codes[3]
+        output_list[["status_k4"]] <- codes[4]
+      } else {
+        output_list[["status_k3"]] <- NA
+        output_list[["status_k4"]] <- NA
+      }
+
+      ### estimates and standard errors ----
+      # estimates:
+      estimates <- results$estimates
+      # phi:
+      for (k in 1:4) {
+        for (i in 1:4) {
+          for (j in 1:4) {
+            out_name <- paste0("phi", i, j, "_k", k, "_est")
+            # check if cluster AND factors exist:
+            if (k <= n_clusters && i <= n_factors && j <= n_factors) {
+              param_name <- paste0("phi_f", i, "_f", j)
+              output_list[[out_name]] <- estimates[cluster_ids[k], param_name]
+            } else {
+              output_list[[out_name]] <- NA
+            }
+          }
+        }
+      }
+
+      # zeta:
+      for (k in 1:4) {
+        for (i in 1:4) {
+          for (j in i:4) {
+            # (j in i:4) ensures j >= i (diagonal + upper triangle)
+            out_name <- paste0("zeta", i, j, "_k", k, "_est")
+            # check if cluster AND factors exist:
+            if (k <= n_clusters && i <= n_factors && j <= n_factors) {
+              param_name <- paste0("zeta_f", i, "_f", j)
+              output_list[[out_name]] <- estimates[cluster_ids[k], param_name]
+            } else {
+              output_list[[out_name]] <- NA
+            }
+          }
+        }
+      }
+
+      # standard errors:
+      standarderrors <- results$standarderrors
+      # phi:
+      for (k in 1:4) {
+        for (i in 1:4) {
+          for (j in 1:4) {
+            out_name <- paste0("phi", i, j, "_k", k, "_se")
+            # check if cluster AND factors exist:
+            if (k <= n_clusters && i <= n_factors && j <= n_factors) {
+              param_name <- paste0("phi_f", i, "_f", j)
+              output_list[[out_name]] <- standarderrors[cluster_ids[k], param_name]
+            } else {
+              output_list[[out_name]] <- NA
+            }
+          }
+        }
+      }
+
+      # zeta:
+      for (k in 1:4) {
+        for (i in 1:4) {
+          for (j in i:4) {
+            # (j in i:4) ensures j >= i (diagonal + upper triangle)
+            out_name <- paste0("zeta", i, j, "_k", k, "_se")
+            # check if cluster AND factors exist:
+            if (k <= n_clusters && i <= n_factors && j <= n_factors) {
+              param_name <- paste0("zeta_f", i, "_f", j)
+              output_list[[out_name]] <- standarderrors[cluster_ids[k], param_name]
+            } else {
+              output_list[[out_name]] <- NA
+            }
+          }
+        }
+      }
+    } else {
+      # if step 3 was not successful, set all values to NA
+      output_list[["duration"]] <- NA
+      output_list[["nonconvergences"]] <- NA
+      output_list[["ARI"]] <- NA
+      output_list[["status_k1"]] <- NA
+      output_list[["status_k2"]] <- NA
       output_list[["status_k3"]] <- NA
       output_list[["status_k4"]] <- NA
-    }
 
-    ## parameter estimates:
-    estimates <- results$estimates
-    # phi:
-    for (k in 1:4) {
-      for (i in 1:4) {
-        for (j in 1:4) {
-          out_name <- paste0("phi", i, j, "_k", k, "_est")
-          # check if cluster AND factors exist:
-          if (k <= n_clusters && i <= n_factors && j <= n_factors) {
-            cluster_name <- paste0("cluster", k)
-            param_name <- paste0("phi_f", i, "_f", j)
-            output_list[[out_name]] <- estimates[cluster_name, param_name]
-          } else {
+      ## estimates:
+      # phis:
+      for (k in 1:4) {
+        for (i in 1:4) {
+          for (j in 1:4) {
+            out_name <- paste0("phi", i, j, "_k", k, "_est")
+            output_list[[out_name]] <- NA
+          }
+        }
+      }
+
+      # zetas:
+      for (k in 1:4) {
+        for (i in 1:4) {
+          for (j in i:4) {
+            # ensures j >= i (diagonal + upper triangle)
+            out_name <- paste0("zeta", i, j, "_k", k, "_est")
+            output_list[[out_name]] <- NA
+          }
+        }
+      }
+
+      ## standard errors:
+      # phis:
+      for (k in 1:4) {
+        for (i in 1:4) {
+          for (j in 1:4) {
+            out_name <- paste0("phi", i, j, "_k", k, "_se")
+            output_list[[out_name]] <- NA
+          }
+        }
+      }
+
+      # zetas:
+      for (k in 1:4) {
+        for (i in 1:4) {
+          for (j in i:4) {
+            # ensures j >= i (diagonal + upper triangle)
+            out_name <- paste0("zeta", i, j, "_k", k, "_se")
             output_list[[out_name]] <- NA
           }
         }
       }
     }
 
-    # zeta:
-    for (k in 1:4) {
-      for (i in 1:4) {
-        for (j in i:4) {
-          # (j in i:4) ensures j >= i (diagonal + upper triangle)
-          out_name <- paste0("zeta", i, j, "_k", k, "_est")
-          # check if cluster AND factors exist:
-          if (k <= n_clusters && i <= n_factors && j <= n_factors) {
-            cluster_name <- paste0("cluster", k)
-            param_name <- paste0("zeta_f", i, "_f", j)
-            output_list[[out_name]] <- estimates[cluster_name, param_name]
-          } else {
-            output_list[[out_name]] <- NA
-          }
-        }
-      }
-    }
-
-    ## standard errors:
-    standarderrors <- results$standarderrors
-    # phi:
-    for (k in 1:4) {
-      for (i in 1:4) {
-        for (j in 1:4) {
-          out_name <- paste0("phi", i, j, "_k", k, "_se")
-          # check if cluster AND factors exist:
-          if (k <= n_clusters && i <= n_factors && j <= n_factors) {
-            cluster_name <- paste0("cluster", k)
-            param_name <- paste0("phi_f", i, "_f", j)
-            output_list[[out_name]] <- standarderrors[cluster_name, param_name]
-          } else {
-            output_list[[out_name]] <- NA
-          }
-        }
-      }
-    }
-
-    # zeta:
-    for (k in 1:4) {
-      for (i in 1:4) {
-        for (j in i:4) {
-          # (j in i:4) ensures j >= i (diagonal + upper triangle)
-          out_name <- paste0("zeta", i, j, "_k", k, "_se")
-          # check if cluster AND factors exist:
-          if (k <= n_clusters && i <= n_factors && j <= n_factors) {
-            cluster_name <- paste0("cluster", k)
-            param_name <- paste0("zeta_f", i, "_f", j)
-            output_list[[out_name]] <- standarderrors[cluster_name, param_name]
-          } else {
-            output_list[[out_name]] <- NA
-          }
-        }
-      }
-    }
-  } else {
-    # if step 3 was not successful, set all values to NA
-    output_list[["duration"]] <- NA
-    output_list[["nonconvergences"]] <- NA
-    output_list[["ARI"]] <- NA
-    output_list[["status_k1"]] <- NA
-    output_list[["status_k2"]] <- NA
-    output_list[["status_k3"]] <- NA
-    output_list[["status_k4"]] <- NA
-
-    ## estimates:
-    # phis:
-    for (k in 1:4) {
-      for (i in 1:4) {
-        for (j in 1:4) {
-          out_name <- paste0("phi", i, j, "_k", k, "_est")
-          output_list[[out_name]] <- NA
-        }
-      }
-    }
-
-    # zetas:
-    for (k in 1:4) {
-      for (i in 1:4) {
-        for (j in i:4) {
-          # ensures j >= i (diagonal + upper triangle)
-          out_name <- paste0("zeta", i, j, "_k", k, "_est")
-          output_list[[out_name]] <- NA
-        }
-      }
-    }
-
-    ## standard errors:
-    # phis:
-    for (k in 1:4) {
-      for (i in 1:4) {
-        for (j in 1:4) {
-          out_name <- paste0("phi", i, j, "_k", k, "_se")
-          output_list[[out_name]] <- NA
-        }
-      }
-    }
-
-    # zetas:
-    for (k in 1:4) {
-      for (i in 1:4) {
-        for (j in i:4) {
-          # ensures j >= i (diagonal + upper triangle)
-          out_name <- paste0("zeta", i, j, "_k", k, "_se")
-          output_list[[out_name]] <- NA
-        }
-      }
-    }
+    ## add warnings and errors to output ----
+    warnings_errors <- c(
+      "step1_warning",
+      "step2_warning",
+      "step3_warning",
+      "step1_error",
+      "step2_error",
+      "step3_error",
+      "step1_warning_text",
+      "step2_warning_text",
+      "step3_warning_text",
+      "step1_error_text",
+      "step2_error_text",
+      "step3_error_text"
+    )
   }
 
-  #### add warnings and errors to output ####
-  warnings_errors <- c(
-    "step1_warning",
-    "step2_warning",
-    "step3_warning",
-    "step1_error",
-    "step2_error",
-    "step3_error",
-    "step1_warning_text",
-    "step2_warning_text",
-    "step3_warning_text",
-    "step1_error_text",
-    "step2_error_text",
-    "step3_error_text"
-  )
+  # One-Step Estimation ----
+  if (estimation == "onestep") {
+    start <- Sys.time()
+    ## create model matrices ----
+    xdim <- 2*n_factors # number of latent constructs (dynamics and random intercepts)
+    udim <- 1 # covariates (not present)
+    ydim <- 4*n_factors # number of observed variables
+
+    ## A matrices (1 for each clusters)
+    amats <- lapply(1:n_clusters, function(k) {
+      a_values <- matrix(0, xdim, xdim)
+      a_free <- matrix(FALSE, xdim, xdim)
+      a_labels <- matrix(NA_character_, xdim, xdim)
+
+      # freely estimate every auto-regressive and cross-regressive effect
+      for (i in 1:n_factors) {
+        for (j in 1:n_factors) {
+          a_free[i, j] <- TRUE
+          a_labels[i, j] <- paste0("phi_f", i, "_f", j, "_k", k)
+        }
+      }
+
+      # add the random intercept specification (diagonal elements of the lower right block fixed to 1)
+      ri_indices <- n_factors + 1:n_factors
+      diag(a_values)[ri_indices] <- 1
+
+      mxMatrix(
+        type   = "Full",
+        name   = paste0("A", k),
+        nrow   = xdim,
+        ncol   = xdim,
+        free   = a_free,
+        values = a_values,
+        labels = a_labels
+      )
+    })
+
+
+    ## B matrix
+    bmat <- mxMatrix("Zero", name = "B", nrow = xdim, ncol = udim)
+
+    ## C matrix
+    # prepare C matrix values, free parameters, and labels
+    c_values <- matrix(0, nrow = ydim, ncol = xdim)
+    c_free <- matrix(FALSE, nrow = ydim, ncol = xdim)
+    c_labels <- matrix(NA_character_, nrow = ydim, ncol = xdim)
+
+    # loop over all factors and items
+    for (f in 1:n_factors) {
+      for (v in 1:4) {
+        # index of the item
+        item_row <- (f - 1) * 4 + v
+        # index of the random intercept column for this factor
+        ri_col <- n_factors + f
+        # create a label for the loading
+        loading_label <- paste0("lambda_f", f, "_v", v)
+
+        # each item measures both the dynamic state and random intercept of its
+        # factor, with the same loading.
+        c_values[item_row, f] <- 1
+        c_values[item_row, ri_col] <- 1
+        c_labels[item_row, f] <- loading_label
+        c_labels[item_row, ri_col] <- loading_label
+
+
+        # fix the first loading of each factor to 1, estimate the others
+        if (v > 1) {
+          c_free[item_row, f] <- TRUE
+          c_free[item_row, ri_col] <- TRUE
+        }
+      }
+    }
+
+    cmat <- mxMatrix(
+      type   = "Full",
+      name   = "C",
+      nrow   = ydim,
+      ncol   = xdim,
+      free   = c_free,
+      values = c_values,
+      labels = c_labels,
+      dimnames = list(
+        colnames(data)[1:ydim],
+        c(
+          paste0("f", 1:n_factors),
+          paste0("f", 1:n_factors, "_RI")
+        )
+      )
+    )
+
+    ## D matrix
+    dmat <- mxMatrix(
+      "Full",
+      name = "D",
+      nrow = ydim,
+      ncol = udim,
+      free = TRUE,
+      values = 0,
+      labels = paste0("tau_", colnames(data)[1:ydim])
+    )
+
+    ## Q matrix
+    qmats <- lapply(1:n_clusters, function(k) {
+      q_values <- matrix(0, nrow = xdim, ncol = xdim)
+      q_free   <- matrix(FALSE, nrow = xdim, ncol = xdim)
+      q_labels <- matrix(NA_character_, nrow = xdim, ncol = xdim)
+
+
+      # use 200 as starting values for the innovation variances
+      diag(q_values)[1:n_factors] <- 200
+
+      for (i in 1:n_factors) {
+        for (j in 1:n_factors) {
+          # freely estimate the innovation (co)variances:
+          q_free[i, j] <- TRUE
+          # create the labels:
+          q_labels[i, j] <- paste0(
+            "zeta_f", min(i, j),
+            "_f", max(i, j),
+            "_k", k
+          )
+        }
+      }
+
+      mxMatrix(
+        type   = "Full",
+        name   = paste0("Q", k),
+        nrow   = xdim,
+        ncol   = xdim,
+        free   = q_free,
+        values = q_values,
+        labels = q_labels
+      )
+    })
+
+    ## R matrix
+    rmat <- mxMatrix(
+      type   = "Diag",
+      name   = "R",
+      nrow   = ydim,
+      ncol   = ydim,
+      free   = TRUE,
+      values = 300,
+      labels = paste0(
+        "theta_f", rep(1:n_factors, each = 4),
+        "_v", rep(1:4, times = n_factors)
+      )
+    )
+
+
+    ## x0 matrix
+    xmat <- mxMatrix(
+      "Full",
+      name = "x0",
+      nrow = xdim,
+      ncol = 1,
+      free = FALSE,
+      values = 0
+    )
+
+    ## P0 matrix
+    pmats <- lapply(1:n_clusters, function(k) {
+      p_values <- matrix(0, nrow = xdim, ncol = xdim)
+      p_free   <- matrix(FALSE, nrow = xdim, ncol = xdim)
+      p_labels <- matrix(NA_character_, nrow = xdim, ncol = xdim)
+
+
+      # starting values: 200 on the diagonal
+      diag(p_values) <- c(
+        rep(200, n_factors),
+        # initial dynamic-state variances
+        rep(25, n_factors)
+        # random-intercept variances
+      )
+
+      for (i in 1:n_factors) {
+        for (j in 1:n_factors) {
+          # freely estimate the initial (co)variances of the dynamics:
+          # (upper left block)
+          p_free[i, j] <- TRUE
+          # create corresponding labels:
+          p_labels[i, j] <- paste0(
+            "P0_f", min(i, j),
+            "_f", max(i, j),
+            "_k", k
+          )
+
+          # freely estimate the initial (co)variances of the random intercepts:
+          # (lower right block)
+          ri_i <- n_factors + i
+          ri_j <- n_factors + j
+
+          p_free[ri_i, ri_j] <- TRUE
+          # create corresponding labels:
+          p_labels[ri_i, ri_j] <- paste0(
+            "P0_icp_f", min(i, j),
+            "_f", max(i, j),
+            "_k", k
+          )
+        }
+      }
+
+      mxMatrix(
+        type   = "Full",
+        name   = paste0("P0", k),
+        nrow   = xdim,
+        ncol   = xdim,
+        free   = p_free,
+        values = p_values,
+        labels = p_labels
+      )
+    })
+
+    ## u matrix
+    # value = 1 for item intercepts
+    umat <- mxMatrix(
+      "Full",
+      name = "u",
+      nrow = udim,
+      ncol = 1,
+      free = FALSE,
+      values = 1
+    )
+
+    ## create models for each cluster ----
+    clustermodels <- lapply(1:n_clusters, function(k) {
+      mxModel(
+        model = paste0("SSM_k", k),
+        # pick correct cluster-specific matrices:
+        amats[[k]],
+        bmat,
+        cmat,
+        dmat,
+        qmats[[k]],
+        rmat,
+        xmat,
+        pmats[[k]],
+        umat,
+        mxExpectationStateSpace(
+          A  = paste0("A", k),
+          B  = "B",
+          C  = "C",
+          D  = "D",
+          Q  = paste0("Q", k),
+          R  = "R",
+          x0 = "x0",
+          P0 = paste0("P0", k),
+          u  = "u"
+        ),
+        mxFitFunctionML()
+      )
+    })
+
+
+    ## create and fit the full model with EasyMx ----
+    full_model <- emxStateSpaceMixtureModel(clustermodels, data = data, run = FALSE,
+                                      ID = "id")
+    output_SSMM <- run_SSMM(full_model, extraTries = 15, silent = TRUE)
+    duration <- difftime(Sys.time(), start, unit = "s")
+
+    # extract error/warning messages (if applicable):
+    SSMM_warning <- ifelse(rlang::is_empty(output_SSMM$warnings), FALSE, TRUE)
+    SSMM_warning_text <- ifelse(
+      SSMM_warning,
+      paste(c(output_SSMM$warnings), collapse = "; "),
+      ""
+    )
+    SSMM_error <- ifelse(
+      rlang::is_empty(output_SSMM$result$error),
+      FALSE,
+      TRUE
+    )
+    SSMM_error_text <- ifelse(
+      SSMM_error,
+      paste(c(output_SSMM$result$error), collapse = "; "),
+      ""
+    )
+
+    ## extract results ----
+    if (!SSMM_error) {
+      model_run <- output_SSMM$result$result
+
+      clusterassignment_est <- emxStateSpaceMixtureClassify(model_run)$estimated_classes
+      clusterassignment_est <- paste0("cluster", clusterassignment_est)
+      coefs <- coef(model_run)
+      coef_names <- names(coefs)
+
+      ### create output matrices for estimates and standard errors ----
+      #### MM estimates ----
+      # Named vector of lambdas, thetas, taus (cluster-invariant parameters)
+      MM_patterns <- c("^lambda_", "^theta_", "^tau_")
+      MM_mask <- grepl(paste(MM_patterns, collapse = "|"), coef_names)
+      MM_estimates <- coefs[MM_mask]
+
+      # loadings:
+      for (f in 1:4) {
+        if (f <= n_factors) {
+          for (v in 1:4) {
+            item_name <- paste0("f", f, "_v", v)
+            out_name <- paste0("lambda_", item_name, "_est")
+
+            if (v == 1) {
+
+              # Marker loading is fixed, not estimated.
+              output_list[[out_name]] <- 1
+            } else {
+              parameter_name <- paste0("lambda_", item_name)
+              output_list[[out_name]] <-
+                as.numeric(MM_estimates[parameter_name])
+            }
+          }
+        } else {
+          for (v in 1:4) {
+            out_name <- paste0("lambda_f", f, "_v", v, "_est")
+            output_list[[out_name]] <- NA
+          }
+        }
+      }
+
+      # residual variances:
+      for (f in 1:4) {
+        if (f <= n_factors) {
+          for (v in 1:4) {
+            item_name <- paste0("f", f, "_v", v)
+            parameter_name <- paste0("theta_", item_name)
+            out_name <- paste0(parameter_name, "_est")
+
+            output_list[[out_name]] <-
+              as.numeric(MM_estimates[parameter_name])
+          }
+        } else {
+          for (v in 1:4) {
+            out_name <- paste0("theta_f", f, "_v", v, "_est")
+            output_list[[out_name]] <- NA
+          }
+        }
+      }
+
+      # intercepts:
+      for (f in 1:4) {
+        if (f <= n_factors) {
+          for (v in 1:4) {
+            item_name <- paste0("f", f, "_v", v)
+            parameter_name <- paste0("tau_", item_name)
+            out_name <- paste0(parameter_name, "_est")
+
+            output_list[[out_name]] <-
+              as.numeric(MM_estimates[parameter_name])
+          }
+        } else {
+          for (v in 1:4) {
+            out_name <- paste0("tau_f", f, "_v", v, "_est")
+            output_list[[out_name]] <- NA
+          }
+        }
+      }
+
+      #### SM estimates ----
+      # extract SM estimates:
+      SM_mask <- grepl("_(k\\d+)$", coef_names)
+      SM_coefs <- coefs[SM_mask]
+
+      # parameter names (without cluster suffix):
+      param_names <- unique(gsub("_(k\\d+)$", "", names(SM_coefs)))
+      n_params <- length(param_names)
+
+      # create matrix with n_clusters rows and n_params columns
+      SM_estimates <- matrix(NA, nrow = n_clusters, ncol = n_params)
+      colnames(SM_estimates) <- param_names
+      rownames(SM_estimates) <- cluster_ids
+      for (k in 1:n_clusters) {
+        for (param in param_names) {
+          SM_estimates[k, param] <- SM_coefs[paste0(param, "_k", k)] |>
+            as.numeric()
+        }
+      }
+
+      # extract SM standard errors:
+      # extract standard errors:
+      standarderrors <- model_run$output$standardErrors[, 1]
+
+      # create matrix with n_clusters rows and n_params columns
+      SM_standarderrors <- matrix(NA, nrow = n_clusters, ncol = n_params)
+      colnames(SM_standarderrors) <- param_names
+      rownames(SM_standarderrors) <- cluster_ids
+      for (k in 1:n_clusters) {
+        for (param in param_names) {
+          SM_standarderrors[k, param] <- standarderrors[paste0(param, "_k", k)] |>
+            as.numeric()
+        }
+      }
+
+      ### adjust potential label switching: ----
+      mapping <- adjust_labels(
+        estimated_clusters = clusterassignment_est,
+        true_clusters = clusterassignment_true
+      )
+      # swap the labels accordingly in the output of step 3:
+      rownames(SM_estimates) <-
+        rownames(SM_standarderrors) <-
+        unname(mapping)
+      clusterassignment_est <- mapping[
+        clusterassignment_est
+      ] |>
+        unname() |>
+        factor(levels = levels(clusterassignment_true))
+
+      ### duration, cluster recovery, status ----
+      # duration:
+      output_list[["duration"]] <- duration |>
+        as.numeric()
+
+      # ARI:
+      output_list[["ARI"]] <- mcclust::arandi(
+        clusterassignment_true,
+        clusterassignment_est,
+        adjust = TRUE
+      )
+
+      # status code:
+      output_list[["status_code"]] <- model_run$output$status$code
+
+      ### estimates and standard errors ----
+      # estimates:
+      # phi:
+      for (k in 1:4) {
+        for (i in 1:4) {
+          for (j in 1:4) {
+            out_name <- paste0("phi", i, j, "_k", k, "_est")
+            # check if cluster AND factors exist:
+            if (k <= n_clusters && i <= n_factors && j <= n_factors) {
+              param_name <- paste0("phi_f", i, "_f", j)
+              output_list[[out_name]] <-
+                SM_estimates[cluster_ids[k], param_name]
+            } else {
+              output_list[[out_name]] <- NA
+            }
+          }
+        }
+      }
+
+      # zeta:
+      for (k in 1:4) {
+        for (i in 1:4) {
+          for (j in i:4) {
+            # (j in i:4) ensures j >= i (diagonal + upper triangle)
+            out_name <- paste0("zeta", i, j, "_k", k, "_est")
+            # check if cluster AND factors exist:
+            if (k <= n_clusters && i <= n_factors && j <= n_factors) {
+              param_name <- paste0("zeta_f", i, "_f", j)
+              output_list[[out_name]] <-
+                SM_estimates[cluster_ids[k], param_name]
+            } else {
+              output_list[[out_name]] <- NA
+            }
+          }
+        }
+      }
+
+      # standard errors:
+      # phi:
+      for (k in 1:4) {
+        for (i in 1:4) {
+          for (j in 1:4) {
+            out_name <- paste0("phi", i, j, "_k", k, "_se")
+            # check if cluster AND factors exist:
+            if (k <= n_clusters && i <= n_factors && j <= n_factors) {
+              param_name <- paste0("phi_f", i, "_f", j)
+              output_list[[out_name]] <-
+                SM_standarderrors[cluster_ids[k], param_name]
+            } else {
+              output_list[[out_name]] <- NA
+            }
+          }
+        }
+      }
+
+      # zeta:
+      for (k in 1:4) {
+        for (i in 1:4) {
+          for (j in i:4) {
+            # (j in i:4) ensures j >= i (diagonal + upper triangle)
+            out_name <- paste0("zeta", i, j, "_k", k, "_se")
+            # check if cluster AND factors exist:
+            if (k <= n_clusters && i <= n_factors && j <= n_factors) {
+              param_name <- paste0("zeta_f", i, "_f", j)
+              output_list[[out_name]] <-
+                SM_standarderrors[cluster_ids[k], param_name]
+            } else {
+              output_list[[out_name]] <- NA
+            }
+          }
+        }
+      }
+
+    } else {
+      # if model estimation was not successful, set all values to NA
+      ## MM estimates:
+      # loadings:
+      for (f in 1:4) {
+        for (v in 1:4) {
+          out_name <- paste0("lambda_f", f, "_v", v, "_est")
+          output_list[[out_name]] <- NA
+        }
+      }
+
+      # residual variances:
+      for (f in 1:4) {
+        for (v in 1:4) {
+          out_name <- paste0("theta_f", f, "_v", v, "_est")
+          output_list[[out_name]] <- NA
+        }
+      }
+
+      # intercepts:
+      for (f in 1:4) {
+        for (v in 1:4) {
+          out_name <- paste0("tau_f", f, "_v", v, "_est")
+          output_list[[out_name]] <- NA
+        }
+      }
+
+      ## duration, ARI, and status:
+      output_list[["duration"]] <- NA
+      output_list[["ARI"]] <- NA
+      output_list[["status_code"]] <- NA
+
+      ## SM estimates:
+      # phis:
+      for (k in 1:4) {
+        for (i in 1:4) {
+          for (j in 1:4) {
+            out_name <- paste0("phi", i, j, "_k", k, "_est")
+            output_list[[out_name]] <- NA
+          }
+        }
+      }
+
+      # zetas:
+      for (k in 1:4) {
+        for (i in 1:4) {
+          for (j in i:4) {
+            # ensures j >= i (diagonal + upper triangle)
+            out_name <- paste0("zeta", i, j, "_k", k, "_est")
+            output_list[[out_name]] <- NA
+          }
+        }
+      }
+
+      ## standard errors:
+      # phis:
+      for (k in 1:4) {
+        for (i in 1:4) {
+          for (j in 1:4) {
+            out_name <- paste0("phi", i, j, "_k", k, "_se")
+            output_list[[out_name]] <- NA
+          }
+        }
+      }
+
+      # zetas:
+      for (k in 1:4) {
+        for (i in 1:4) {
+          for (j in i:4) {
+            # ensures j >= i (diagonal + upper triangle)
+            out_name <- paste0("zeta", i, j, "_k", k, "_se")
+            output_list[[out_name]] <- NA
+          }
+        }
+      }
+    }
+
+    #### add warnings and errors to output ####
+    warnings_errors <- c(
+      "SSMM_warning",
+      "SSMM_error",
+      "SSMM_warning_text",
+      "SSMM_error_text"
+    )
+  }
+
+  # write output file ----
   for (x in warnings_errors) {
     output_list[[x]] <- get(x)
   }
 
-  # remove all whitespace, linebreaks, and commata from error and warning strings
+  # remove all whitespace, linebreaks, and commata from error and warning strings:
   text_elements <- grep("_text$", names(output_list), value = TRUE)
   output_list[text_elements] <- output_list[text_elements] |>
     map(
@@ -815,17 +1430,16 @@ do_sim <- function(pos, cond, outputfile, verbose = FALSE) {
       }
     )
 
-  #### write output file ####
   output_vector <- unlist(output_list, use.names = TRUE)
 
-  # lock the file to prevent multiple processes accessing it simultaneously
+  # lock the file to prevent multiple processes accessing it simultaneously:
   lock <- flock::lock("simulation_lock")
-  # unlock the file upon exiting the function, even if an error occurs
+  # unlock the file upon exiting the function, even if an error occurs:
   on.exit(flock::unlock(lock), add = TRUE)
 
-  # check if file exists
+  # check if file exists:
   if (!file.exists(outputfile)) {
-    # if file does not yet exist
+    # if file does not yet exist, create it:
     write.table(
       t(output_vector),
       file = outputfile,
@@ -855,13 +1469,22 @@ do_sim <- function(pos, cond, outputfile, verbose = FALSE) {
   return(output_vector)
 }
 
+#### run_one_sim() ####
 #### wrapper function around do_sim() to catch errors and warnings ####
-run_one_sim <- function(pos, cond, outputfile, errorfile, verbose = FALSE) {
+run_one_sim <- function(
+    pos,
+    cond,
+    estimation,
+    outputfile,
+    errorfile,
+    verbose = FALSE
+) {
   tryCatch(
     {
       do_sim(
         pos,
         cond = cond,
+        estimation = estimation,
         outputfile = outputfile,
         verbose = verbose
       )

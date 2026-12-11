@@ -74,3 +74,4 @@ adjust_labels <- function(estimated_clusters, true_clusters) {
 run_step1 <- quietly(safely(ezLVAR::step1))
 run_step2 <- quietly(safely(ezLVAR::step2))
 run_step3 <- quietly(safely(ezLVAR::step3))
+run_SSMM <- quietly(safely(OpenMx::mxTryHardWideSearch))
