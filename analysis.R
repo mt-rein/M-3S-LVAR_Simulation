@@ -1,6 +1,6 @@
-#### This script performs the analysis on the simulation output ####
+# This script performs the analysis on the simulation output
 library(tidyverse)
-#### analysis helper functions ####
+# analysis helper function ----
 get_performance <- function(
   results,
   aspect_var = NULL
@@ -16,10 +16,10 @@ get_performance <- function(
     "(est|pop|se)"
   )
 
-  ## reorganize results data frame
+  ## reorganize results data frame ----
   long_results <- results |>
     # bring results in long format: 1 row per parameter (e.g., phi11), group,
-    # and stat (est(imate), pop(ulation) value, or se(standard error))
+    # and stat (est(imate), pop(ulation) value, or se (standard error))
     pivot_longer(
       cols = matches(custom_regex),
       names_to = c("parameter", "cluster", "stat"),
@@ -29,7 +29,7 @@ get_performance <- function(
     pivot_wider(names_from = stat, values_from = value) |>
     mutate(param_id = paste(parameter, cluster, sep = "_"))
 
-  # compute bias per parameter (grouped by aspect_var)
+  ## compute bias per parameter ----
   # Compute bias, its Monte Carlo standard error, and a 95% CI
   bias <- long_results |>
     filter(!is.na(est), !is.na(pop)) |>
@@ -37,83 +37,71 @@ get_performance <- function(
     group_by(across(all_of(aspect_var)), param_id) |>
     summarize(
       n_iterations = n(),
-      bias = mean(difference),
+      bias_estimate = mean(difference),
       sd_difference = sd(difference),
       .groups = "drop"
     ) |>
     mutate(
-      MCSE_bias = sd_difference / sqrt(n_iterations),
-      ci_lower_bias = bias -
-        qt(0.975, df = pmax(n_iterations - 1L, 1L)) * MCSE_bias,
-      ci_upper_bias = bias +
-        qt(0.975, df = pmax(n_iterations - 1L, 1L)) * MCSE_bias
+      bias_MCSE = sd_difference / sqrt(n_iterations),
+      bias_ci_lower = bias_estimate -
+        qt(0.995, df = pmax(n_iterations - 1L, 1L)) * bias_MCSE,
+      bias_ci_upper = bias_estimate +
+        qt(0.995, df = pmax(n_iterations - 1L, 1L)) * bias_MCSE
     ) |>
     select(-sd_difference, -n_iterations) |>
     pivot_wider(
       names_from = param_id,
-      values_from = c(bias, MCSE_bias, ci_lower_bias, ci_upper_bias),
+      values_from = c(bias_estimate, bias_MCSE, bias_ci_lower, bias_ci_upper),
       names_glue = "{.value}_{param_id}"
     )
 
-  # Compute Relative % error in ModSE per parameter (grouped by aspect_var)
+  ## compute Relative % error in ModSE per parameter ----
   # following Morris et al. (2019), Table 6
   se_recovery <- long_results |>
     filter(!is.na(est), !is.na(se)) |>
     group_by(across(all_of(aspect_var)), param_id) |>
     summarize(
       n_iterations = n(),
-      # EmpSE: empirical SD of the estimates
       EmpSE = sd(est),
-      # ModSE: root-mean of the squared model SEs  [i.e. sqrt(mean(se^2))]
       ModSE = sqrt(mean(se^2)),
-      # Var[Var_hat(theta_hat)]: variance of the per-iteration squared SEs
-      # (se_i^2 is the per-iteration variance estimate)
       var_of_var = var(se^2),
       .groups = "drop"
     ) |>
     mutate(
-      # Relative % error in ModSE  (Morris 2019, Table 6)
-      relpcte = 100 * (ModSE / EmpSE - 1),
-      # Monte Carlo SE for Relative % error in ModSE (Morris 2019, Table 6)
-      MCSE_relpcte = 100 *
+      relpcte_estimate = 100 * (ModSE / EmpSE - 1),
+      relpcte_MCSE = 100 *
         (ModSE / EmpSE) *
         sqrt(
           var_of_var /
             (4 * n_iterations * ModSE^4) +
             1 / (2 * (n_iterations - 1))
         ),
-      # 95% CI
-      ci_lower_relpcte = relpcte -
-        qt(0.975, df = pmax(n_iterations - 1L, 1L)) * MCSE_relpcte,
-      ci_upper_relpcte = relpcte +
-        qt(0.975, df = pmax(n_iterations - 1L, 1L)) * MCSE_relpcte
+      relpcte_ci_lower = relpcte_estimate -
+        qt(0.995, df = pmax(n_iterations - 1L, 1L)) * relpcte_MCSE,
+      relpcte_ci_upper = relpcte_estimate +
+        qt(0.995, df = pmax(n_iterations - 1L, 1L)) * relpcte_MCSE
     ) |>
     select(-n_iterations, -EmpSE, -ModSE, -var_of_var) |>
     pivot_wider(
       names_from = param_id,
       values_from = c(
-        relpcte,
-        MCSE_relpcte,
-        ci_lower_relpcte,
-        ci_upper_relpcte
+        relpcte_estimate,
+        relpcte_MCSE,
+        relpcte_ci_lower,
+        relpcte_ci_upper
       ),
       names_glue = "{.value}_{param_id}"
     )
 
-  ## compute ARI, convergence rate, and computation time
+  ## compute ARI,  and computation time ----
   outcomes <- results |>
-    mutate(
-      convergence_rate = (15 - nonconvergences) / 15
-    ) |>
     group_by(across(all_of(aspect_var))) |>
     summarize(
       mean_ARI = mean(ARI),
-      mean_convrate = mean(convergence_rate),
       mean_comptime = mean(duration / 3600),
       .groups = "drop"
     )
 
-  #
   # combine
   if (is.null(aspect_var)) {
     outcomes <- bind_cols(bias, se_recovery, outcomes)
@@ -147,19 +135,20 @@ get_performance <- function(
 
   param_col_order <- purrr::map(param_ids, function(pid) {
     c(
-      paste0("bias_", pid),
-      paste0("MCSE_bias_", pid),
-      paste0("ci_lower_bias_", pid),
-      paste0("ci_upper_bias_", pid),
-      paste0("relpcte_", pid),
-      paste0("MCSE_relpcte_", pid),
-      paste0("ci_lower_relpcte_", pid),
-      paste0("ci_upper_relpcte_", pid)
+      paste0("bias_estimate_", pid),
+      paste0("bias_MCSE_", pid),
+      paste0("bias_ci_lower_", pid),
+      paste0("bias_ci_upper_", pid),
+      paste0("relpcte_estimate_", pid),
+      paste0("relpcte_MCSE_", pid),
+      paste0("relpcte_ci_lower_", pid),
+      paste0("relpcte_ci_upper_", pid)
     )
   }) |>
     purrr::list_c()
 
-  # reorder: bookkeeping columns first, then parameter columns, then other outcomes
+  # reorder: bookkeeping columns first, then parameter columns, then other
+  # outcomes
   outcomes <- outcomes |>
     select(
       any_of(c("aspect", "level")),
@@ -167,104 +156,327 @@ get_performance <- function(
       any_of(param_col_order),
       # parameter metrics, grouped by param_id
       everything()
-      # remaining cols (mean_ARI, mean_convrate, etc.)
+      # remaining cols (mean_ARI etc.)
     )
   return(outcomes)
 }
 
-# read data and sort by iteration
-results <- read_csv("output_sim.csv") |>
+# Three-Step Estimation ----
+##  read data and sort by iteration ----
+results_threestep <- read_csv("output_sim_threestep.csv") |>
+  arrange(iteration)
+
+# names of the condition columns
+cond_cols <- c("n_factors", "n_clusters", "n_obs")
+
+## errors and warnings ----
+# display number of warnings and errors in each step
+results_threestep |>
+  summarize(across(step1_warning:step3_error, ~ sum(.x)))
+# 661 warnings/errors in step3
+unique(results_threestep$step3_warning_text)
+# --> warnings refer to non-zero status codes.
+# These may have occured during the EM Algorithm, not in the final model.
+# Below, we check how many final models have non-zero status codes.
+
+## estimation problems ----
+# check status codes of the final model:
+table(results_threestep$status_k1)
+table(results_threestep$status_k2)
+table(results_threestep$status_k3)
+table(results_threestep$status_k4)
+# some status codes 6 and 10 status code 6: "The model does not satisfy the
+# first-order optimality conditions to the required accuracy, and no improved
+# point for the merit function could be found during the final linesearch"
+# status code 10: Starting values were infeasible. Modify the start values for
+# one or more parameters. For instance, set means to their measured value, or
+# set variances and covariances to plausible values see ?OpenMx::as.statusCode
+
+# flag data sets with estimation issues
+# --> non-zero status codes, missing parameters, or unusually large standard errors
+results_threestep <- results_threestep |>
+  mutate(
+    bad_status = if_any(
+      c(status_k1, status_k2),
+      ~ !is.na(.x) & .x != 0
+    ) |
+      (n_clusters == 4 &
+        if_any(
+          c(status_k3, status_k4),
+          ~ !is.na(.x) & .x != 0
+        )),
+
+    missing_est = !(if_all(
+      matches("^(phi|zeta)[12][12]_k[12]_est$"),
+      ~ !is.na(.x)
+    ) &
+      (n_clusters == 2 |
+        if_all(
+          matches("^(phi|zeta)[12][12]_k[34]_est$"),
+          ~ !is.na(.x)
+        )) &
+      (n_factors == 2 |
+        if_all(
+          matches("^(phi|zeta)([34][1-4]|[1-4][34])_k[12]_est$"),
+          ~ !is.na(.x)
+        )) &
+      (n_factors == 2 |
+        n_clusters == 2 |
+        if_all(
+          matches("^(phi|zeta)([34][1-4]|[1-4][34])_k[34]_est$"),
+          ~ !is.na(.x)
+        ))),
+
+    missing_se = !(if_all(
+      matches("^(phi|zeta)[12][12]_k[12]_se$"),
+      ~ !is.na(.x)
+    ) &
+      (n_clusters == 2 |
+        if_all(
+          matches("^(phi|zeta)[12][12]_k[34]_se$"),
+          ~ !is.na(.x)
+        )) &
+      (n_factors == 2 |
+        if_all(
+          matches("^(phi|zeta)([34][1-4]|[1-4][34])_k[12]_se$"),
+          ~ !is.na(.x)
+        )) &
+      (n_factors == 2 |
+        n_clusters == 2 |
+        if_all(
+          matches("^(phi|zeta)([34][1-4]|[1-4][34])_k[34]_se$"),
+          ~ !is.na(.x)
+        ))),
+
+    large_se = if_any(
+      matches("^(phi|zeta)\\d{1,2}_k\\d{1}_se$"),
+      ~ !is.na(.x) & .x > 100 * median(.x, na.rm = TRUE)
+    )
+  )
+
+
+table(results_threestep$nonconvergences)
+
+# check how many data sets are flagged for which reason, or retained
+results_threestep |>
+  group_by(across(all_of(cond_cols))) |>
+  summarise(
+    n_total = n(),
+    n_bad_status = sum(bad_status),
+    n_missing_est = sum(missing_est),
+    n_missing_se = sum(missing_se),
+    n_large_se = sum(large_se),
+    n_removed = sum(bad_status | missing_est | missing_se | large_se),
+    n_retained = sum(!(bad_status | missing_est | missing_se | large_se)),
+    .groups = "drop"
+  )
+
+results_threestep_clean <- results_threestep |>
+  filter(!(bad_status | missing_est | missing_se | large_se)) |>
+  select(-bad_status, -missing_est, -missing_se, -large_se)
+
+
+## Duration and Cluster Recovery ----
+# compute duration based on full data
+mean(results_threestep$duration / 3600)
+get_performance(results_threestep, aspect_var = cond_cols) |>
+  select(aspect, level, mean_comptime) |>
+  mutate(across(where(is.numeric), ~ round(.x, 2)))
+
+# marginal ARI/duration of clean data:
+performance_overall <- map(
+  c(list(NULL), as.list(cond_cols)),
+  ~ get_performance(results_threestep_clean, aspect_var = .x)
+) |>
+  list_rbind()
+performance_overall |>
+  select(aspect, level, mean_ARI, mean_comptime) |>
+  mutate(across(where(is.numeric), ~ round(.x, 2)))
+
+# ARI/duration for each specific condition in clean data:
+get_performance(results_threestep_clean, aspect_var = cond_cols) |>
+  select(aspect, level, mean_ARI, mean_comptime) |>
+  mutate(across(where(is.numeric), ~ round(.x, 2)))
+
+## Parameter and Standard Error ----
+# obtain performance metrics for each of the four data frames, and summarize
+# them:
+
+# minimum and maximum bias
+# number of 95% CIs of the biases that are entirely below 0, include 0, or are
+# entirely above 0
+
+# minimum and maximum relative % error in ModSE
+# number of 95% CIs of the relative % error in ModSE that are entirely below 0,
+# include 0, or are entirely above 0
+
+summary_threestep <- get_performance(
+  results_threestep_clean,
+  aspect_var = cond_cols
+) |>
+  # select only the columns of interest for the summary table
+  select(
+    aspect,
+    level,
+    matches("^(bias|relpcte)_(estimate|MCSE|ci_lower|ci_upper)_(phi|zeta)")
+  ) |>
+  # separate the level column into multiple columns corresponding to the
+  # manipulated aspects:
+  separate_wider_delim(level, delim = ":", names = cond_cols) |>
+  select(-aspect) |>
+  mutate(across(all_of(cond_cols), as.numeric)) |>
+  # reshape the data frame to long format
+  pivot_longer(
+    cols = -all_of(cond_cols),
+    names_to = c(".value", "family", "parameter"),
+    names_pattern = paste0(
+      "^(bias_estimate|bias_MCSE|bias_ci_lower|bias_ci_upper|",
+      "relpcte_estimate|relpcte_MCSE|relpcte_ci_lower|relpcte_ci_upper)",
+      "_(phi|zeta)(\\d{1,2}_k\\d+)$"
+    )
+  ) |>
+  group_by(across(all_of(cond_cols)), family) |>
+  # compute summary statistics:
+  summarise(
+    across(
+      c(bias_estimate, bias_MCSE, relpcte_estimate, relpcte_MCSE),
+      list(
+        min = ~ min(.x, na.rm = TRUE),
+        max = ~ max(.x, na.rm = TRUE)
+      ),
+      .names = "{.col}_{.fn}"
+    ),
+    bias_n_CI_negative = sum(bias_ci_upper < 0, na.rm = TRUE),
+    bias_n_CI_zero = sum(
+      bias_ci_lower <= 0 & bias_ci_upper >= 0,
+      na.rm = TRUE
+    ),
+    bias_n_CI_positive = sum(bias_ci_lower > 0, na.rm = TRUE),
+
+    relpcte_n_CI_negative = sum(relpcte_ci_upper < 0, na.rm = TRUE),
+    relpcte_n_CI_zero = sum(
+      relpcte_ci_lower <= 0 & relpcte_ci_upper >= 0,
+      na.rm = TRUE
+    ),
+    relpcte_n_CI_positive = sum(relpcte_ci_lower > 0, na.rm = TRUE),
+    .groups = "drop"
+  ) |>
+  # reshape into wide format, with separate columns for phi and zeta metrics
+  pivot_wider(
+    names_from = family,
+    values_from = -c(all_of(cond_cols), family),
+    names_glue = "{family}_{.value}"
+  ) |>
+  select(
+    all_of(cond_cols),
+    starts_with("phi_bias_"),
+    starts_with("zeta_bias_"),
+    starts_with("phi_relpcte_"),
+    starts_with("zeta_relpcte_")
+  )
+
+
+# One-Step Estimation ----
+## read data and sort by iteration ----
+results_onestep <- read_csv("output_sim_onestep.csv") |>
   arrange(iteration)
 
 # names of the condition columns
 cond_cols <- c("n_obs", "n_clusters", "n_factors")
 
-#### errors, warnings, non converged starts ####
+## errors and warnings ----
 # display number of warnings and errors in each step
-results |>
-  summarize(across(step1_warning:step3_error, ~ sum(.x)))
-# 60 warnings/errors in step3
-unique(results$step3_warning_text)
-unique(results$step3_error_text)
-# --> warnings and errors refer to non-zero status codes
+results_onestep |>
+  summarize(across(SSMM_warning:SSMM_error, ~ sum(.x)))
+# no warnings/errors
 
-# display number of non-converged starts
-results$nonconvergences |> table()
+## estimation failures ----
+# check status codes:
+table(results_onestep$status_code)
+# 9x status code 6 (see https://rdrr.io/cran/OpenMx/man/as.statusCode.html)
+# ?OpenMx::as.statusCode
 
-# check codes:
-table(results$status_k1)
-table(results$status_k2)
-table(results$status_k3)
-table(results$status_k4)
-
-# remove all rows where at least one status code is not 0:
-results_clean <- results %>%
-  filter(if_all(
-    c(status_k1, status_k2, status_k3, status_k4),
-    ~ .x == 0 | is.na(.x)
-  ))
-
-# remove all rows where one phi or zeta estimate or se is NA when it should exist:
-results_clean <- results_clean |>
-  filter(
-    # factors 1–2, clusters 1–2: always required
-    if_all(
-      matches("^(phi|zeta)[12][12]_k[12]_(est|se)$"),
-      ~ !is.na(.x)
+results_onestep <- results_onestep |>
+  mutate(
+    bad_status = ifelse(
+      !is.na(status_code) & status_code != 0,
+      TRUE,
+      FALSE
     ),
 
-    # factors 1–2, clusters 3–4: required only with 4 clusters
-    n_clusters == 2 |
-      if_all(
-        matches("^(phi|zeta)[12][12]_k[34]_(est|se)$"),
-        ~ !is.na(.x)
-      ),
+    missing_est = !(if_all(
+      matches("^(phi|zeta)[12][12]_k[12]_est$"),
+      ~ !is.na(.x)
+    ) &
+      (n_clusters == 2 |
+        if_all(
+          matches("^(phi|zeta)[12][12]_k[34]_est$"),
+          ~ !is.na(.x)
+        )) &
+      (n_factors == 2 |
+        if_all(
+          matches("^(phi|zeta)([34][1-4]|[1-4][34])_k[12]_est$"),
+          ~ !is.na(.x)
+        )) &
+      (n_factors == 2 |
+        n_clusters == 2 |
+        if_all(
+          matches("^(phi|zeta)([34][1-4]|[1-4][34])_k[34]_est$"),
+          ~ !is.na(.x)
+        ))),
 
-    # parameters involving factor 3 or 4, clusters 1–2
-    n_factors == 2 |
-      if_all(
-        matches("^(phi|zeta)([34][1-4]|[1-4][34])_k[12]_(est|se)$"),
-        ~ !is.na(.x)
-      ),
+    missing_se = !(if_all(
+      matches("^(phi|zeta)[12][12]_k[12]_se$"),
+      ~ !is.na(.x)
+    ) &
+      (n_clusters == 2 |
+        if_all(
+          matches("^(phi|zeta)[12][12]_k[34]_se$"),
+          ~ !is.na(.x)
+        )) &
+      (n_factors == 2 |
+        if_all(
+          matches("^(phi|zeta)([34][1-4]|[1-4][34])_k[12]_se$"),
+          ~ !is.na(.x)
+        )) &
+      (n_factors == 2 |
+        n_clusters == 2 |
+        if_all(
+          matches("^(phi|zeta)([34][1-4]|[1-4][34])_k[34]_se$"),
+          ~ !is.na(.x)
+        ))),
 
-    # parameters involving factor 3 or 4, clusters 3–4
-    n_factors == 2 |
-      n_clusters == 2 |
-      if_all(
-        matches("^(phi|zeta)([34][1-4]|[1-4][34])_k[34]_(est|se)$"),
-        ~ !is.na(.x)
-      )
+    large_se = if_any(
+      matches("^(phi|zeta)\\d{1,2}_k\\d{1}_se$"),
+      ~ !is.na(.x) & .x > 100 * median(.x, na.rm = TRUE)
+    )
   )
 
-
-# remove rows with SEs greater than 1
-results_clean <- results_clean |>
-  filter(if_all(matches("^phi\\d{1,2}_k\\d{1}_se$"), ~ is.na(.x) | .x <= 1))
-
-#### duration in hours (detailed in unique conditions) ####
-mean(results_clean$duration / 3600)
-results_clean |>
+# check how many data sets are flagged for which reason, or retained
+results_onestep |>
   group_by(across(all_of(cond_cols))) |>
-  summarize(
-    duration_avg = mean(duration / 3600, na.rm = TRUE),
-    min = min(duration),
-    max = max(duration)
+  summarise(
+    n_total = n(),
+    n_bad_status = sum(bad_status),
+    n_missing_est = sum(missing_est),
+    n_missing_se = sum(missing_se),
+    n_large_se = sum(large_se),
+    n_removed = sum(bad_status | missing_est | missing_se | large_se),
+    n_retained = sum(!(bad_status | missing_est | missing_se | large_se)),
+    .groups = "drop"
   )
 
+results_onestep_clean <- results_onestep |>
+  filter(!(bad_status | missing_est | missing_se | large_se)) |>
+  select(-bad_status, -missing_est, -missing_se, -large_se)
 
-#### split into two data frames: one with two clusters and one with four clusters ####
-results_2k <- results_clean |>
-  filter(n_clusters == 2)
+## duration and ARI (detailed in unique conditions) ----
+# duration and ARI on full data:
+get_performance(results_onestep, aspect_var = cond_cols) |>
+  select(aspect, level, mean_ARI, mean_comptime) |>
+  mutate(across(where(is.numeric), ~ round(.x, 2)))
 
-results_4k <- results_clean |>
-  filter(n_clusters == 4)
-
-#### outcomes (bias, ARI, convergence rate, local maxima, duration) ####
-performance_2k <- map(
-  c(list(NULL), as.list(cond_cols[-3])),
-  ~ get_performance(results_2k, aspect_var = .x)
-) |>
-  list_rbind()
-performance_2k |>
-  mutate(across(where(is.numeric), ~ round(.x, 2))) |>
-  print(width = Inf)
+# duration and ARI on cleaned data:
+get_performance(results_onestep_clean, aspect_var = cond_cols) |>
+  select(aspect, level, mean_ARI, mean_comptime) |>
+  mutate(across(where(is.numeric), ~ round(.x, 2)))
