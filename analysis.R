@@ -30,7 +30,7 @@ get_performance <- function(
     mutate(param_id = paste(parameter, cluster, sep = "_"))
 
   ## compute bias per parameter ----
-  # Compute bias, its Monte Carlo standard error, and a 95% CI
+  # Compute bias, its Monte Carlo standard error, and a 99% CI
   bias <- long_results |>
     filter(!is.na(est), !is.na(pop)) |>
     mutate(difference = est - pop) |>
@@ -120,7 +120,7 @@ get_performance <- function(
       mutate(
         # paste the variable names together, e.g. "n_factors:n_obs"
         aspect = paste(aspect_var, collapse = ":"),
-        # paste the corresponding values together, e.g. "100:20"
+        # paste the corresponding values together, e.g. "2:56"
         level = paste(!!!syms(aspect_var), sep = ":"),
         .before = everything()
       ) |>
@@ -294,7 +294,11 @@ performance_overall |>
   mutate(across(where(is.numeric), ~ round(.x, 2)))
 
 # ARI/duration for each specific condition in clean data:
-get_performance(results_threestep_clean, aspect_var = cond_cols) |>
+performance_threestep <- get_performance(
+  results_threestep_clean,
+  aspect_var = cond_cols
+)
+performance_threestep |>
   select(aspect, level, mean_ARI, mean_comptime) |>
   mutate(across(where(is.numeric), ~ round(.x, 2)))
 
@@ -309,11 +313,7 @@ get_performance(results_threestep_clean, aspect_var = cond_cols) |>
 # minimum and maximum relative % error in ModSE
 # number of 95% CIs of the relative % error in ModSE that are entirely below 0,
 # include 0, or are entirely above 0
-
-summary_threestep <- get_performance(
-  results_threestep_clean,
-  aspect_var = cond_cols
-) |>
+summary_threestep <- performance_threestep |>
   # select only the columns of interest for the summary table
   select(
     aspect,
