@@ -106,8 +106,11 @@ stop_backend(backend)
 
 #### One-Step Estimation ####
 ## select only subset of conditions for one-step estimation
-# cond_onestep <- cond |>
-#   dplyr::filter(n_clusters == 2, n_factors == 2, n_obs == 56)
+cond_onestep <- cond |>
+  dplyr::filter(
+    (n_clusters == 2 & n_factors == 2 & n_obs == 56) |
+      (n_clusters == 4 & n_factors == 4 & n_obs == 112)
+  )
 ## set up parallel computing
 ## open cluster
 numCores <- parallel::detectCores() - 1
